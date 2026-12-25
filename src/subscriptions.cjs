@@ -62,9 +62,10 @@ class Subscriptions{
     try{
      if(command==='/start'||command==='/addresses')await this.showMenu(id,m.from?.id??m.chat.id,group);
      else if(command==='/stop'){
-      delete this.state.subscribers[id];delete this.state.menus[id];this.save();
+      delete this.state.subscribers[id];delete this.state.menus[id];this.save();await this.ui.stopInverter?.(id);
       await this.send('Уведомления отключены. /start'+(group?'@'+this.botUsername:'')+' — выбрать адреса заново.',id);
-     }else if(command==='/week'){
+     }else if(command==='/inverter'&&this.ui.inverter)await this.ui.inverter(id);
+     else if(command==='/week'){
       if(!this.selected(id).length)await this.showMenu(id,m.from?.id??m.chat.id,group);
       else await this.sendWeek(id);
      }else if(command==='/status'){
