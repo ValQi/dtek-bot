@@ -16,6 +16,21 @@ test('grid changes are announced once, with boiler advice, and failed deliveries
  assert.match(sent[2].text,/нет сети/);assert.match(sent[2].text,/Выключите бойлеры/);assert.match(sent[2].text,/Батарея: 87%/);assert.match(sent[2].text,/2,1 кВт/);
  await step(T+135*MIN,true);assert.equal(sent.length,6);assert.match(sent[4].text,/примерно 2 ч 10 мин/);
 });
+test('battery levels are announced once per outage and only without grid',async()=>{
+ const state=inverter.fresh(),sent=[],only={...env,INVERTER_CHAT_IDS:'10'};let down=false,at=T;
+ const step=async(soc,grid=false)=>{at+=5*MIN;inverter.apply(state,{reading:inverter.parse(device(at,grid,{SOC:String(soc)}))},at);const n=sent.length;await inverter.notify(state,only,async t=>{if(down)throw Error('x');sent.push(t);});return sent.slice(n);};
+ await step(45,true);assert.equal((await step(35,true)).length,0,'no battery alerts while grid is on');
+ await step(80,true);let m=await step(80);assert.equal(m.length,1);assert.match(m[0],/нет сети/);
+ assert.equal((await step(51)).length,0);
+ m=await step(50);assert.equal(m.length,1);assert.match(m[0],/Батарея инвертора: 50%/);assert.match(m[0],/Без сети примерно 10 мин/);
+ assert.equal((await step(49)).length,0);assert.equal((await step(52)).length,0);assert.equal((await step(50)).length,0,'no repeats when charge wobbles');
+ down=true;await assert.rejects(step(39));down=false;assert.match((await step(39))[0],/39%/);
+ m=await step(19);assert.equal(m.length,1,'skipped levels give one message');assert.match(m[0],/19%/);assert.match(m[0],/Отключите всё лишнее/);
+ assert.match((await step(10))[0],/10%/);assert.equal((await step(5)).length,0);
+ assert.match((await step(6,true))[0],/есть сеть/);
+ m=await step(35);assert.equal(m.length,1);assert.match(m[0],/нет сети/);assert.equal((await step(34)).length,0,'level already shown in the outage message');
+ assert.match((await step(30))[0],/30%/);
+});
 test('stale, offline or failed data means unknown, never an outage',async()=>{
  const state=inverter.fresh(),sent=[],send=async t=>sent.push(t),only={...env,INVERTER_CHAT_IDS:'10'};
  inverter.apply(state,{error:'Deye Cloud не отвечает.'},T);await inverter.notify(state,only,send);assert.equal(sent.length,0);
