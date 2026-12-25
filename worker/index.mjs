@@ -109,11 +109,7 @@ export class BotState {
      if(previous&&Date.parse(result.checked)<Date.parse(previous.checked))continue;
      try{await this.bot.publish(result);}catch{failure=true;}
     }
-   }else if(path==='/admin/refresh'){
-    this.refreshRequested=true;
-    if(this.bot.state.commandsVersion!==2){const {COMMANDS}=(await import('../src/subscriptions.cjs')).default;await this.api('setMyCommands',{commands:COMMANDS});this.bot.state.commandsVersion=2;}
-    await this.bot.weekly();
-   }
+   }else if(path==='/admin/refresh')this.refreshRequested=true;
    else if(path==='/admin/status')return json({latestChecks:this.addresses.map(a=>({id:a.id,checked:this.bot.state.latest[a.id]?.checked||null})),privateSubscribers:Object.keys(this.bot.state.subscribers).filter(id=>!id.startsWith('-')).length,groups:Object.keys(this.bot.state.subscribers).filter(id=>id.startsWith('-')).length,lastDispatch:this.lastDispatch,dispatchError:await this.ctx.storage.get('dispatchError')||null,inverter:{configured:inverter.configured(this.env),status:this.inverter.status,checked:this.inverter.reading?.time||null,error:this.inverter.error}});
    else return json({error:'not found'},404);
   }catch{failure=true;}

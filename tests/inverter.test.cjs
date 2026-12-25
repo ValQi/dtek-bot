@@ -74,7 +74,8 @@ test('worker: cron, private access, /inverter, /stop and restart',async()=>{
  try{
   await tick();assert.equal(sent.length,1);assert.equal(sent[0].chat_id,'10');
   await say('/inverter',99);assert.match(sent.at(-1).text,/ID чата: 99/);assert.doesNotMatch(sent.at(-1).text,/Батарея/);
-  await say('/inverter',10);assert.match(sent.at(-1).text,/есть сеть/);assert.equal(menus.length,1);
+  await say('/inverter',10);assert.match(sent.at(-1).text,/есть сеть/);assert.equal(menus.length,1);assert.deepEqual(menus[0].commands.map(c=>c.command),['start','addresses','status','stop','inverter']);
+  await say('/week',10);assert.match(sent.at(-1).text,/есть сеть/,'/week is not a command');
   bot=new BotState(ctx,e);await ready;let count=sent.length;await tick();assert.equal(sent.length,count,'restart does not repeat alerts');
   grid=false;await tick();assert.equal(sent.length,count+1);assert.match(sent.at(-1).text,/Выключите бойлеры/);
   await say('/stop',10);count=sent.length;grid=true;await tick();assert.equal(sent.length,count);

@@ -1,6 +1,5 @@
 const fs=require('node:fs'),crypto=require('node:crypto');
 const addresses=require('./addresses.js'),addressIds=addresses.map(a=>a.id);
-const history=require('./history.cjs'),DtekCore=require('./core.js');
 const fingerprint=r=>JSON.stringify([r.mode,r.status,r.cells,r.date,r.error]);
 class Subscriptions{
  constructor(file,owner,send,format,requestRefresh=()=>{},botUsername='',ui={},initialState=null){
@@ -65,10 +64,7 @@ class Subscriptions{
       delete this.state.subscribers[id];delete this.state.menus[id];this.save();await this.ui.stopInverter?.(id);
       await this.send('Уведомления отключены. /start'+(group?'@'+this.botUsername:'')+' — выбрать адреса заново.',id);
      }else if(command==='/inverter'&&this.ui.inverter)await this.ui.inverter(id);
-     else if(command==='/week'){
-      if(!this.selected(id).length)await this.showMenu(id,m.from?.id??m.chat.id,group);
-      else await this.sendWeek(id);
-     }else if(command==='/status'){
+     else if(command==='/status'){
       if(!this.selected(id).length)await this.showMenu(id,m.from?.id??m.chat.id,group);
       else{await this.send(this.snapshot(this.selected(id)),id);this.request(id);await this.send('Это последние полученные данные. Сейчас проверяю ДТЭК заново; свежие результаты придут отдельно.',id);}
      }
@@ -77,24 +73,7 @@ class Subscriptions{
   }
   this.state.offset=u.update_id+1;this.save();
  });}
- async sendWeek(id,now=new Date()){
-  for(const a of addresses.filter(a=>this.selected(id).includes(a.id)))await this.send(history.weekText(this.state,a,now),id,{parse_mode:'HTML'});
- }
- // Автоматическая сводка за прошлую неделю: понедельник, с 08:00 по Киеву, один раз.
- weekly(now=new Date()){return this.serial(async()=>{
-  const t=DtekCore.clock(now),week=history.lastWeek(now)[0];
-  if(this.state.weeklySent===week||new Date(Date.UTC(2000+Number(t.date.slice(6)),Number(t.date.slice(3,5))-1,Number(t.date.slice(0,2)))).getUTCDay()!==1||t.hour<8)return;
-  let failed=false;
-  for(const [id,s] of Object.entries(this.state.subscribers)){
-   if((s.weeklySent===week)||!history.hasWeek(this.state,this.selected(id),now))continue;
-   try{await this.sendWeek(id,now);s.weeklySent=week;this.save();}
-   catch(e){if(e.blocked){delete this.state.subscribers[id];this.save();}else failed=true;}
-  }
-  if(failed)throw Error('Some weekly deliveries failed');
-  this.state.weeklySent=week;this.save();
- });}
  publish(r){return this.serial(async()=>{
-  history.record(this.state,r);this.save();
   const previous=this.state.latest[r.id];
   if(['emergency','suspended'].includes(previous?.mode)&&!['emergency','suspended','schedule'].includes(r.mode)){
    r={...r,mode:previous.mode,status:previous.status,scope:previous.scope,unconfirmed:true};delete r.cells;delete r.date;
@@ -122,7 +101,7 @@ class Subscriptions{
   }
  });}
 }
-const COMMANDS=[{command:'start',description:'Выбрать адреса для уведомлений'},{command:'addresses',description:'Изменить выбранные адреса'},{command:'status',description:'Показать статус и проверить ДТЭК'},{command:'week',description:'График отключений за прошлую неделю'},{command:'stop',description:'Отключить уведомления'}];
+const COMMANDS=[{command:'start',description:'Выбрать адреса для уведомлений'},{command:'addresses',description:'Изменить выбранные адреса'},{command:'status',description:'Показать статус и проверить ДТЭК'},{command:'stop',description:'Отключить уведомления'}];
 module.exports={Subscriptions,COMMANDS};
 
 
