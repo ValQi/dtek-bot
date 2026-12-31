@@ -10,6 +10,21 @@ const fail=(message,extra={})=>Object.assign(Error(message),{safe:true},extra);
 
 const configured=env=>!!(env.DEYE_APP_ID&&env.DEYE_APP_SECRET&&env.DEYE_EMAIL&&env.DEYE_PASSWORD);
 const chats=env=>String(env.INVERTER_CHAT_IDS||'').split(/[\s,]+/).filter(id=>/^-?\d+$/.test(id));
+// Инверторы: первый задаётся секретами без номера, следующие с суффиксом _2.._5.
+// Приложение Deye и список чатов по умолчанию общие, вход в аккаунт у каждого свой.
+function list(env){
+ const found=[{key:'inverter',number:1,env}];
+ for(let n=2;n<=5;n++){
+  const own=name=>env[name+'_'+n];
+  if(!own('DEYE_EMAIL')&&!own('DEYE_PASSWORD'))continue;
+  found.push({key:'inverter'+n,number:n,env:{
+   DEYE_APP_ID:own('DEYE_APP_ID')||env.DEYE_APP_ID,DEYE_APP_SECRET:own('DEYE_APP_SECRET')||env.DEYE_APP_SECRET,
+   DEYE_EMAIL:own('DEYE_EMAIL'),DEYE_PASSWORD:own('DEYE_PASSWORD'),DEYE_DEVICE_SN:own('DEYE_DEVICE_SN'),
+   DEYE_BASE_URL:own('DEYE_BASE_URL')||env.DEYE_BASE_URL,INVERTER_CHAT_IDS:own('INVERTER_CHAT_IDS')||env.INVERTER_CHAT_IDS,INVERTER_NAME:own('INVERTER_NAME')}});
+ }
+ return found.map(i=>({...i,env:{...i.env,INVERTER_NAME:i.env.INVERTER_NAME||(found.length>1?'Инвертор '+i.number:'')}}));
+}
+const title=env=>env.INVERTER_NAME?'📍 '+env.INVERTER_NAME+'\n':'';
 function baseUrl(env){
  const u=new URL(env.DEYE_BASE_URL||DEFAULT_URL);
  if(u.protocol!=='https:'||!u.hostname.endsWith('.deyecloud.com')||u.username||u.password||u.port)throw fail('Неверный DEYE_BASE_URL.');
@@ -131,21 +146,20 @@ async function notify(state,env,send){
   if(state.sent[id]===state.status&&!low)continue;
   try{
    // В сообщении о пропаже сети заряд уже указан, отдельное предупреждение не нужно.
-   if(state.sent[id]!==state.status){await send(message(state,state.sent[id]),id);state.sent[id]=state.status;}
-   else await send(batteryMessage(state),id);
+   if(state.sent[id]!==state.status){await send(title(env)+message(state,state.sent[id]),id);state.sent[id]=state.status;}
+   else await send(title(env)+batteryMessage(state),id);
    if(low)state.levels[id]=state.level;
   }
   catch(e){if(e.blocked)state.muted[id]=true;else failed=true;}
  }
  if(failed)throw Error('Some inverter deliveries failed');
 }
-// Ответ на /inverter. Данные дома видят только чаты из INVERTER_CHAT_IDS.
+// Ответ на /inverter по одному инвертору. Данные дома видят только чаты из INVERTER_CHAT_IDS.
+const denied=id=>'У этого чата нет доступа к данным инвертора.\nID чата: '+id+'\nВладелец бота может добавить его в INVERTER_CHAT_IDS.';
 async function command(state,env,send,id){
- if(!chats(env).includes(id)){await send('У этого чата нет доступа к данным инвертора.\nID чата: '+id+'\nВладелец бота может добавить его в INVERTER_CHAT_IDS.',id);return false;}
  delete state.muted[id];
- if(!configured(env))await send('Инвертор ещё не подключён: в Cloudflare не заданы доступы Deye Cloud.',id);
- else if(!state.status)await send('Данных от инвертора пока нет.'+(state.error?'\n'+state.error:' Проверка идёт раз в минуту, повторите чуть позже.'),id);
- else{await send(message(state)+(state.error?'\nПоследняя проверка: '+state.error:'')+'\nУведомления включены, отключить: /stop',id);state.sent[id]=state.status;if(state.status==='off'&&state.level!==null)state.levels[id]=state.level;}
- return true;
+ if(!configured(env))await send(title(env)+'Инвертор ещё не подключён: в Cloudflare не заданы доступы Deye Cloud.',id);
+ else if(!state.status)await send(title(env)+'Данных от инвертора пока нет.'+(state.error?'\n'+state.error:' Проверка идёт каждые несколько минут, повторите чуть позже.'),id);
+ else{await send(title(env)+message(state)+(state.error?'\nПоследняя проверка: '+state.error:'')+'\nУведомления включены, отключить: /stop',id);state.sent[id]=state.status;if(state.status==='off'&&state.level!==null)state.levels[id]=state.level;}
 }
-module.exports={configured,chats,poll,parse,fresh,apply,message,notify,command};
+module.exports={list,denied,configured,chats,poll,parse,fresh,apply,message,notify,command};

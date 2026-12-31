@@ -98,3 +98,32 @@ test('worker: cron, private access, /inverter, /stop and restart',async()=>{
   assert.equal((await worker.fetch(new Request('https://example.com/inverter',{method:'POST',body:'{}'}),e)).status,404);
  }finally{global.fetch=original;}
 });
+test('worker: second inverter has its own account, name, state and optional chats',async()=>{
+ const {default:worker,BotState}=await import('../worker/index.mjs');
+ const store=new Map(),sent=[],logins=[];let ready,time=T,grid={A:true,B:true},reject=false;
+ const ctx={storage:{get:async k=>structuredClone(store.get(k)),put:async(k,v)=>store.set(k,structuredClone(v)),delete:async k=>store.delete(k)},blockConcurrencyWhile:fn=>{ready=fn();}};
+ const e={...env,INVERTER_NAME:'Дом',DEYE_EMAIL_2:'b@example.com',DEYE_PASSWORD_2:'other',INVERTER_NAME_2:'Второй',INVERTER_CHAT_IDS:'10,20',INVERTER_CHAT_IDS_2:'10',BOT_USERNAME:'test_bot',TELEGRAM_BOT_TOKEN:'fake'};
+ const bot=new BotState(ctx,e);await ready;e.BOT={idFromName:()=>1,get:()=>bot};
+ const original=global.fetch;let offset=0,n=0;
+ global.fetch=async(url,o)=>{
+  const body=JSON.parse(o.body);
+  if(url.includes('deyecloud')){
+   if(url.includes('token')){logins.push(body.email);assert.match(url,/appId=app$/);return Response.json(reject&&body.email[0]==='b'?{success:false,msg:'bad'}:{success:true,accessToken:body.email[0]==='b'?'B':'A',expiresIn:5e6});}
+   const who=o.headers.Authorization.slice(7);
+   return Response.json(url.includes('listWithDevice')?{success:true,stationList:[{deviceListItems:[{deviceSn:'SN'+who}]}]}:{success:true,deviceDataList:[device(Date.now()+(offset+=1000),grid[who])]});
+  }
+  if(url.endsWith('/sendMessage'))sent.push(body);return Response.json({ok:true,result:{message_id:1}});
+ };
+ const tick=async()=>{time+=MIN;const jobs=[];await worker.scheduled({cron:'* * * * *',scheduledTime:time},e,{waitUntil:p=>jobs.push(p)});await Promise.allSettled(jobs);};
+ const say=(text,id)=>bot.fetch(new Request('https://internal/telegram',{method:'POST',body:JSON.stringify({update_id:++n,message:{chat:{id,type:'private'},from:{id},text}})}));
+ const take=()=>sent.splice(0).map(m=>m.chat_id+' '+m.text.split('\n').slice(0,2).join(' '));
+ try{
+  await tick();await tick();assert.deepEqual(logins.sort(),['a@example.com','b@example.com']);
+  assert.deepEqual(take().sort(),['10 📍 Второй 🟢 На инверторе есть сеть','10 📍 Дом 🟢 На инверторе есть сеть','20 📍 Дом 🟢 На инверторе есть сеть']);
+  grid.B=false;await tick();await tick();assert.deepEqual(take(),['10 📍 Второй 🔴 На инверторе нет сети']);
+  await say('/inverter',10);assert.equal(take().length,2);await say('/inverter',20);assert.deepEqual(take(),['20 📍 Дом 🟢 На инверторе есть сеть']);
+  await say('/stop',10);take();grid.A=false;grid.B=true;await tick();await tick();assert.deepEqual(take(),['20 📍 Дом 🔴 На инверторе нет сети']);
+  assert.equal(inverter.list({...env}).length,1);assert.equal(inverter.list({...env})[0].env.INVERTER_NAME,'');
+  assert.deepEqual(inverter.list({...env,DEYE_EMAIL_2:'x'}).map(i=>[i.key,i.env.INVERTER_NAME,inverter.configured(i.env)]),[['inverter','Инвертор 1',true],['inverter2','Инвертор 2',false]]);
+ }finally{global.fetch=original;}
+});

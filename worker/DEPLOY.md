@@ -23,6 +23,8 @@ Keep addresses and subscribers out of public logs. Only the encrypted migration 
    - `INVERTER_CHAT_IDS`: comma-separated chat IDs. Group IDs are negative.
    - `DEYE_DEVICE_SN`: only when the account has several inverters.
    - `DEYE_BASE_URL`: only outside the European data centre, for example `https://us1-developer.deyecloud.com/v1.0`.
+   - `INVERTER_NAME`: optional name shown in messages, useful with several inverters.
+   - More inverters: repeat with a `_2` to `_5` suffix. `DEYE_EMAIL_2` and `DEYE_PASSWORD_2` are required, `INVERTER_NAME_2` is recommended. `DEYE_APP_ID_2`, `DEYE_APP_SECRET_2`, `DEYE_BASE_URL_2` and `INVERTER_CHAT_IDS_2` default to the first inverter's values. `DEYE_DEVICE_SN_2` is needed only when that account has several inverters.
 5. Within a couple of minutes each listed chat receives the current grid state. If not, send `/inverter`: it shows the reason. `/admin/status` also reports it.
 
-The Worker makes about 45,000 Deye API requests a month. The access token is cached in the Durable Object, and a rejected login is retried only every 15 minutes.
+The Worker makes about 45,000 Deye API requests a month regardless of the number of inverters. The access token is cached in the Durable Object, and a rejected login is retried only every 15 minutes.

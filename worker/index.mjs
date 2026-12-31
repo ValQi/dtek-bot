@@ -22,14 +22,14 @@ export default {
  },
  async scheduled(controller,env,ctx){
   if(controller.cron===INVERTER_CRON){
-   if(inverter.configured(env))ctx.waitUntil(env.BOT.get(env.BOT.idFromName('bot')).fetch(new Request('https://internal/inverter',{method:'POST',body:'{}'})).then(r=>{if(!r.ok)throw Error('Inverter check failed');}));
+   if(inverter.list(env).some(i=>inverter.configured(i.env)))ctx.waitUntil(env.BOT.get(env.BOT.idFromName('bot')).fetch(new Request('https://internal/inverter',{method:'POST',body:JSON.stringify({time:controller.scheduledTime})})).then(r=>{if(!r.ok)throw Error('Inverter check failed');}));
    return;
   }
   ctx.waitUntil(env.BOT.get(env.BOT.idFromName('bot')).fetch(new Request('https://internal/admin/refresh',{method:'POST',body:'{}'})).then(r=>{if(!r.ok)throw Error('Scheduled refresh failed');}));
  }
 };
 export class BotState {
- constructor(ctx,env){this.ctx=ctx;this.env=env;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.saved=await ctx.storage.get('state')||null;this.lastDispatch=await ctx.storage.get('lastDispatch')||0;this.inverter={...inverter.fresh(),...await ctx.storage.get('inverter')};});}
+ constructor(ctx,env){this.ctx=ctx;this.env=env;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.saved=await ctx.storage.get('state')||null;this.lastDispatch=await ctx.storage.get('lastDispatch')||0;this.inverters=inverter.list(env);for(const i of this.inverters)i.state={...inverter.fresh(),...await ctx.storage.get(i.key)};});}
  async api(method,body){
   for(let attempt=0;attempt<2;attempt++){
    let data;
@@ -49,14 +49,17 @@ export class BotState {
   this.bot=new Subscriptions(null,null,send,format,()=>{this.refreshRequested=true;},this.env.BOT_USERNAME,{
    immediate:true,
    inverter:async id=>{
-    const allowed=await inverter.command(this.inverter,this.env,send,id);await this.ctx.storage.put('inverter',this.inverter);
-    if(allowed&&!this.inverter.menus?.[id])try{
+    const allowed=this.inverters.filter(i=>inverter.chats(i.env).includes(id));
+    if(!allowed.length){await send(inverter.denied(id),id);return;}
+    for(const i of allowed){await inverter.command(i.state,i.env,send,id);await this.ctx.storage.put(i.key,i.state);}
+    const [first]=allowed;
+    if(!first.state.menus?.[id])try{
      const {COMMANDS}=(await import('../src/subscriptions.cjs')).default;
      await this.api('setMyCommands',{scope:{type:'chat',chat_id:id},commands:[...COMMANDS,{command:'inverter',description:'Сеть на инверторе и бойлеры'}]});
-     (this.inverter.menus??={})[id]=true;await this.ctx.storage.put('inverter',this.inverter);
+     (first.state.menus??={})[id]=true;await this.ctx.storage.put(first.key,first.state);
     }catch{/* Меню необязательно: команда работает и без него. */}
    },
-   stopInverter:async id=>{if(inverter.chats(this.env).includes(id)){this.inverter.muted[id]=true;await this.ctx.storage.put('inverter',this.inverter);}},
+   stopInverter:async id=>{for(const i of this.inverters)if(inverter.chats(i.env).includes(id)){i.state.muted[id]=true;await this.ctx.storage.put(i.key,i.state);}},
    answer:async(id,text)=>{try{await this.api('answerCallbackQuery',{callback_query_id:id,text});}catch(e){if(!e.expired)throw e;}},
    edit:async(id,message,text,markup)=>{try{await this.api('editMessageText',{chat_id:id,message_id:message,text,reply_markup:markup});}catch(e){if(!e.unchanged)throw e;}}
   },this.saved);
@@ -68,24 +71,28 @@ export class BotState {
   this.lastDispatch=Date.now();this.dispatchError=null;await this.ctx.storage.put('lastDispatch',this.lastDispatch);await this.ctx.storage.delete('dispatchError');
  }
  // Deye опрашивается вне очереди, чтобы медленный ответ не задерживал кнопки и команды Telegram.
- async checkInverter(){
+ // При нескольких инверторах за минуту проверяется один, по очереди: так не растёт число запросов к Deye.
+ async checkInverter(request){
   if(this.inverterBusy)return json({ok:true,skipped:true});
   this.inverterBusy=true;
   try{
+   const {time}=await request.json(),ready=this.inverters.filter(i=>inverter.configured(i.env));
+   if(!ready.length)return json({ok:true,skipped:true});
+   const i=ready[Math.floor((time||Date.now())/60000)%ready.length];
    let result;
-   try{result={reading:await inverter.poll(this.env,this.inverter.session)};}
+   try{result={reading:await inverter.poll(i.env,i.state.session)};}
    catch(e){result={error:e.safe?e.message:'Не удалось проверить инвертор.'};}
    return await this.enqueue(async()=>{
     await this.init();let failure=false;
-    inverter.apply(this.inverter,result);
-    try{await inverter.notify(this.inverter,this.env,this.send);}catch{failure=true;}
-    finally{await this.ctx.storage.put('inverter',this.inverter);}
+    inverter.apply(i.state,result);
+    try{await inverter.notify(i.state,i.env,this.send);}catch{failure=true;}
+    finally{await this.ctx.storage.put(i.key,i.state);}
     return json({ok:!failure&&!result.error},failure||result.error?503:200);
    });
   }finally{this.inverterBusy=false;}
  }
  enqueue(fn){const task=this.queue.catch(()=>{}).then(fn);this.queue=task;return task;}
- fetch(request){return new URL(request.url).pathname==='/inverter'?this.checkInverter():this.enqueue(()=>this.handle(request));}
+ fetch(request){return new URL(request.url).pathname==='/inverter'?this.checkInverter(request):this.enqueue(()=>this.handle(request));}
  async handle(request){
   await this.init();let failure=false;
   try{
@@ -110,7 +117,7 @@ export class BotState {
      try{await this.bot.publish(result);}catch{failure=true;}
     }
    }else if(path==='/admin/refresh')this.refreshRequested=true;
-   else if(path==='/admin/status')return json({latestChecks:this.addresses.map(a=>({id:a.id,checked:this.bot.state.latest[a.id]?.checked||null})),privateSubscribers:Object.keys(this.bot.state.subscribers).filter(id=>!id.startsWith('-')).length,groups:Object.keys(this.bot.state.subscribers).filter(id=>id.startsWith('-')).length,lastDispatch:this.lastDispatch,dispatchError:await this.ctx.storage.get('dispatchError')||null,inverter:{configured:inverter.configured(this.env),status:this.inverter.status,checked:this.inverter.reading?.time||null,error:this.inverter.error}});
+   else if(path==='/admin/status')return json({latestChecks:this.addresses.map(a=>({id:a.id,checked:this.bot.state.latest[a.id]?.checked||null})),privateSubscribers:Object.keys(this.bot.state.subscribers).filter(id=>!id.startsWith('-')).length,groups:Object.keys(this.bot.state.subscribers).filter(id=>id.startsWith('-')).length,lastDispatch:this.lastDispatch,dispatchError:await this.ctx.storage.get('dispatchError')||null,inverters:this.inverters.map(i=>({number:i.number,configured:inverter.configured(i.env),status:i.state.status,checked:i.state.reading?.time||null,error:i.state.error}))});
    else return json({error:'not found'},404);
   }catch{failure=true;}
   finally{await this.ctx.storage.put('state',this.bot.state);}
