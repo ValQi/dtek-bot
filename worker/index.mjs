@@ -51,13 +51,25 @@ export class BotState {
    inverter:async id=>{
     const allowed=this.inverters.filter(i=>inverter.chats(i.env).includes(id));
     if(!allowed.length){await send(inverter.denied(id),id);return;}
-    for(const i of allowed){await inverter.command(i.state,i.env,send,id);await this.ctx.storage.put(i.key,i.state);}
-    const [first]=allowed;
-    if(!first.state.menus?.[id])try{
-     const {COMMANDS}=(await import('../src/subscriptions.cjs')).default;
-     await this.api('setMyCommands',{scope:{type:'chat',chat_id:id},commands:[...COMMANDS,{command:'inverter',description:'Сеть на инверторе и бойлеры'}]});
-     (first.state.menus??={})[id]=true;await this.ctx.storage.put(first.key,first.state);
-    }catch{/* Меню необязательно: команда работает и без него. */}
+    const chosen=allowed.filter(i=>!i.state.off[id]);
+    if(!chosen.length)await send('Для этого чата не выбран ни один инвертор. Выбрать: /inverters'+(id.startsWith('-')?'@'+this.env.BOT_USERNAME:''),id);
+    for(const i of chosen){await inverter.command(i.state,i.env,send,id);await this.ctx.storage.put(i.key,i.state);}
+    await this.inverterCommands(allowed[0],id);
+   },
+   inverterMenu:async(id,actor)=>{
+    const allowed=this.inverters.filter(i=>inverter.chats(i.env).includes(id));
+    if(!allowed.length){await send(inverter.denied(id),id);return;}
+    const {text,markup}=inverter.menu(allowed,id,actor);await send(text,id,{reply_markup:markup});
+    await this.inverterCommands(allowed[0],id);
+   },
+   inverterChoice:async q=>{
+    const id=String(q.message?.chat?.id),[,actor,number,on]=String(q.data).split(':'),answer=text=>this.bot.ui.answer(q.id,text);
+    const allowed=this.inverters.filter(i=>inverter.chats(i.env).includes(id)),item=allowed.find(i=>String(i.number)===number);
+    if(actor!==String(q.from?.id)){await answer('Это меню другого участника. Откройте своё: /inverters@'+this.env.BOT_USERNAME);return;}
+    if(!item){await answer('Меню устарело. Откройте /inverters заново.');return;}
+    inverter.choose(item.state,id,on==='1');await this.ctx.storage.put(item.key,item.state);
+    await answer(on==='1'?'Сообщения включены':'Сообщения выключены');
+    const {text,markup}=inverter.menu(allowed,id,actor);await this.bot.ui.edit(id,q.message.message_id,text,markup);
    },
    stopInverter:async id=>{for(const i of this.inverters)if(inverter.chats(i.env).includes(id)){i.state.muted[id]=true;await this.ctx.storage.put(i.key,i.state);}},
    answer:async(id,text)=>{try{await this.api('answerCallbackQuery',{callback_query_id:id,text});}catch(e){if(!e.expired)throw e;}},
@@ -69,6 +81,15 @@ export class BotState {
   const r=await fetch('https://api.github.com/repos/'+this.env.GITHUB_REPOSITORY+'/actions/workflows/monitor.yml/dispatches',{method:'POST',headers:{Authorization:'Bearer '+this.env.GITHUB_DISPATCH_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'DTEK-Worker'},body:JSON.stringify({ref:'main'}),signal:AbortSignal.timeout(20000)});
   if(!r.ok){this.dispatchError='HTTP '+r.status;await this.ctx.storage.put('dispatchError',this.dispatchError);throw Error('GitHub refresh unavailable');}
   this.lastDispatch=Date.now();this.dispatchError=null;await this.ctx.storage.put('lastDispatch',this.lastDispatch);await this.ctx.storage.delete('dispatchError');
+ }
+ // Команды инвертора видны в меню Telegram только в разрешённых чатах.
+ async inverterCommands(item,id){
+  if(item.state.menus?.[id]===2)return;
+  try{
+   const {COMMANDS}=(await import('../src/subscriptions.cjs')).default;
+   await this.api('setMyCommands',{scope:{type:'chat',chat_id:id},commands:[...COMMANDS,{command:'inverter',description:'Сеть на инверторе и бойлеры'},{command:'inverters',description:'Выбрать инверторы для сообщений'}]});
+   (item.state.menus??={})[id]=2;await this.ctx.storage.put(item.key,item.state);
+  }catch{/* Меню необязательно: команды работают и без него. */}
  }
  // Deye опрашивается вне очереди, чтобы медленный ответ не задерживал кнопки и команды Telegram.
  // При нескольких инверторах за минуту проверяется один, по очереди: так не растёт число запросов к Deye.

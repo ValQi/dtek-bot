@@ -85,7 +85,7 @@ function parse(device){
  return {time:t<1e12?t*1000:t,online:Number(device.deviceState)!==3,voltage,frequency,soc:number('SOC'),load:number('TotalConsumptionPower')??number('UPSLoadPower')};
 }
 
-const fresh=()=>({status:null,grid:null,since:null,phases:[],reading:null,error:null,level:null,sent:{},levels:{},muted:{},session:{}});
+const fresh=()=>({status:null,grid:null,since:null,phases:[],reading:null,error:null,level:null,sent:{},levels:{},muted:{},off:{},session:{}});
 // Сеть есть, когда в норме частота и напряжение на каждой фазе, которая раньше была под напряжением.
 // Поэтому нули L2/L3 у однофазных моделей не мешают, а пропажа одной фазы у трёхфазных заметна.
 function hasGrid(state,r){
@@ -141,7 +141,7 @@ async function notify(state,env,send){
  if(!state.status)return;
  let failed=false;
  for(const id of chats(env)){
-  if(state.muted[id])continue;
+  if(state.muted[id]||state.off[id])continue;
   const low=state.status==='off'&&state.level!==null&&state.level<(state.levels[id]??Infinity);
   if(state.sent[id]===state.status&&!low)continue;
   try{
@@ -162,4 +162,16 @@ async function command(state,env,send,id){
  else if(!state.status)await send(title(env)+'Данных от инвертора пока нет.'+(state.error?'\n'+state.error:' Проверка идёт каждые несколько минут, повторите чуть позже.'),id);
  else{await send(title(env)+message(state)+(state.error?'\nПоследняя проверка: '+state.error:'')+'\nУведомления включены, отключить: /stop',id);state.sent[id]=state.status;if(state.status==='off'&&state.level!==null)state.levels[id]=state.level;}
 }
-module.exports={list,denied,configured,chats,poll,parse,fresh,apply,message,notify,command};
+// Меню /inverters: каждый чат сам выбирает, по каким инверторам получать сообщения. По умолчанию — по всем доступным.
+// Кнопка хранит итоговое значение, а не «переключить», поэтому повторная доставка нажатия ничего не портит.
+function menu(items,id,actor){
+ const silent=i=>!!(i.state.off[id]||i.state.muted[id]),chosen=items.filter(i=>!silent(i)).length;
+ return {text:'Выберите, по каким инверторам присылать сообщения.\nНажмите на адрес, чтобы включить или выключить его. Выбор сохраняется сразу.\n\nВыбрано: '+chosen+' из '+items.length,
+  markup:{inline_keyboard:items.map(i=>[{text:(silent(i)?'⬜ ':'✅ ')+(i.env.INVERTER_NAME||'Инвертор'),callback_data:['inv',actor,i.number,silent(i)?1:0].join(':')}])}};
+}
+function choose(state,id,on){
+ if(!on){state.off[id]=true;return;}
+ if(!state.off[id]&&!state.muted[id])return;
+ delete state.off[id];delete state.muted[id];delete state.sent[id];delete state.levels[id]; // Текущее состояние придёт при ближайшей проверке.
+}
+module.exports={list,menu,choose,denied,configured,chats,poll,parse,fresh,apply,message,notify,command};

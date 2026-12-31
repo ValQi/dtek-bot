@@ -89,7 +89,7 @@ test('worker: cron, private access, /inverter, /stop and restart',async()=>{
  try{
   await tick();assert.equal(sent.length,1);assert.equal(sent[0].chat_id,'10');
   await say('/inverter',99);assert.match(sent.at(-1).text,/ID чата: 99/);assert.doesNotMatch(sent.at(-1).text,/Батарея/);
-  await say('/inverter',10);assert.match(sent.at(-1).text,/есть сеть/);assert.equal(menus.length,1);assert.deepEqual(menus[0].commands.map(c=>c.command),['start','addresses','status','stop','inverter']);
+  await say('/inverter',10);assert.match(sent.at(-1).text,/есть сеть/);assert.equal(menus.length,1);assert.deepEqual(menus[0].commands.map(c=>c.command),['start','addresses','status','stop','inverter','inverters']);
   await say('/week',10);assert.match(sent.at(-1).text,/есть сеть/,'/week is not a command');
   bot=new BotState(ctx,e);await ready;let count=sent.length;await tick();assert.equal(sent.length,count,'restart does not repeat alerts');
   grid=false;await tick();assert.equal(sent.length,count+1);assert.match(sent.at(-1).text,/Выключите бойлеры/);
@@ -122,7 +122,17 @@ test('worker: second inverter has its own account, name, state and optional chat
   assert.deepEqual(take().sort(),['10 📍 Второй 🟢 На инверторе есть сеть','10 📍 Дом 🟢 На инверторе есть сеть','20 📍 Дом 🟢 На инверторе есть сеть']);
   grid.B=false;await tick();await tick();assert.deepEqual(take(),['10 📍 Второй 🔴 На инверторе нет сети']);
   await say('/inverter',10);assert.equal(take().length,2);await say('/inverter',20);assert.deepEqual(take(),['20 📍 Дом 🟢 На инверторе есть сеть']);
-  await say('/stop',10);take();grid.A=false;grid.B=true;await tick();await tick();assert.deepEqual(take(),['20 📍 Дом 🔴 На инверторе нет сети']);
+  // Меню выбора: только доступные чату инверторы, нажатие другого участника и повторная доставка безопасны.
+  const press=(button,from=10,chat=10)=>bot.fetch(new Request('https://internal/telegram',{method:'POST',body:JSON.stringify({update_id:++n,callback_query:{id:'q'+n,from:{id:from},message:{chat:{id:chat},message_id:1},data:button.callback_data}})}));
+  await say('/inverters',20);assert.deepEqual(sent.splice(0)[0].reply_markup.inline_keyboard.map(r=>r[0].text),['✅ Дом']);
+  await say('/inverters',99);assert.match(sent.splice(0)[0].text,/нет доступа/);
+  await say('/inverters',10);const [home,second]=sent.splice(0)[0].reply_markup.inline_keyboard.map(r=>r[0]);assert.equal(second.text,'✅ Второй');
+  await press(second,77);assert.ok(!bot.inverters[1].state.off[10]);await press(home,99,99);assert.ok(!bot.inverters[0].state.off[99]);
+  await press(second);await press(second);assert.ok(bot.inverters[1].state.off[10]);
+  grid.B=true;await tick();await tick();assert.deepEqual(take(),[],'unselected inverter is silent');
+  await say('/inverter',10);assert.deepEqual(take(),['10 📍 Дом 🟢 На инверторе есть сеть']);
+  await press({callback_data:second.callback_data.replace(/0$/,'1')});await tick();await tick();assert.deepEqual(take(),['10 📍 Второй 🟢 На инверторе есть сеть']);
+  await say('/stop',10);take();await say('/inverters',10);assert.match(sent.splice(0)[0].text,/Выбрано: 0 из 2/);grid.A=false;grid.B=true;await tick();await tick();assert.deepEqual(take(),['20 📍 Дом 🔴 На инверторе нет сети']);
   assert.equal(inverter.list({...env}).length,1);assert.equal(inverter.list({...env})[0].env.INVERTER_NAME,'');
   assert.deepEqual(inverter.list({...env,DEYE_EMAIL_2:'x'}).map(i=>[i.key,i.env.INVERTER_NAME,inverter.configured(i.env)]),[['inverter','Инвертор 1',true],['inverter2','Инвертор 2',false]]);
  }finally{global.fetch=original;}
