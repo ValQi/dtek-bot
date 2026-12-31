@@ -31,6 +31,22 @@ test('battery levels are announced once per outage and only without grid',async(
  m=await step(35);assert.equal(m.length,1);assert.match(m[0],/нет сети/);assert.equal((await step(34)).length,0,'level already shown in the outage message');
  assert.match((await step(30))[0],/30%/);
 });
+test('battery runtime: capacity with average use, observed discharge without it',()=>{
+ const run=(env,points)=>{const s=inverter.fresh();points.forEach(([min,grid,soc,load,battery])=>{const at=T+min*MIN;inverter.apply(s,{reading:inverter.parse(device(at,grid,{SOC:String(soc),TotalConsumptionPower:String(load),...(battery===undefined?{}:{BatteryPower:String(battery)})}))},at);});return inverter.message(s,undefined,env);};
+ // 10 кВт·ч, 80% → 20% = 6 кВт·ч; при 1 кВт — 6 часов.
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,80,900,1000]]),/примерно на 6 ч, до 25\.12, 18:00 \(останется 20%\)/);
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,80,900]]),/примерно на 6 ч,/,'load is increased by inverter losses');
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,80,400,500],[5,false,80,1400,1500]]),/примерно на 6 ч,/,'short peaks are averaged');
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,80,2900,3000],[40,false,80,900,1000]]),/примерно на 6 ч,/,'old load is forgotten');
+ assert.match(run({BATTERY_KWH:'5,12',BATTERY_RESERVE:'10'},[[0,false,60,900,1024]]),/примерно на 2 ч 30 мин,.*останется 10%/);
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,99,90,100]]),/больше чем на 2 суток/);
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,20,900,1000]]),/на минимуме/);
+ assert.match(run({BATTERY_KWH:'10'},[[0,false,60,900,-500]]),/заряжается/);
+ assert.match(run({BATTERY_KWH:'10'},[[0,true,80,900]]),/Если сеть пропадёт, при такой нагрузке хватит примерно на 6 ч/);
+ assert.match(run({},[[0,false,80,900,1000]]),/посчитаю/);assert.match(run({BATTERY_KWH:'много'},[[0,false,80,900,1000]]),/посчитаю/);
+ assert.match(run({},[[0,false,80,900],[30,false,75,900],[60,false,70,900]]),/примерно на 5 ч,/);
+ assert.doesNotMatch(run({},[[0,true,80,900]]),/хватит|NaN/);
+});
 test('stale, offline or failed data means unknown, never an outage',async()=>{
  const state=inverter.fresh(),sent=[],send=async t=>sent.push(t),only={...env,INVERTER_CHAT_IDS:'10'};
  inverter.apply(state,{error:'Deye Cloud не отвечает.'},T);await inverter.notify(state,only,send);assert.equal(sent.length,0);

@@ -24,6 +24,7 @@ Keep addresses and subscribers out of public logs. Only the encrypted migration 
    - `DEYE_DEVICE_SN`: only when the account has several inverters.
    - `DEYE_BASE_URL`: only outside the European data centre, for example `https://us1-developer.deyecloud.com/v1.0`.
    - `INVERTER_NAME`: optional name shown in messages, useful with several inverters.
+   - `BATTERY_KWH`: usable battery capacity in kWh, for the runtime estimate. `BATTERY_RESERVE`: charge in percent at which the inverter stops discharging, 20 by default. Use `_2` to `_5` suffixes for other inverters.
    - More inverters: repeat with a `_2` to `_5` suffix. `DEYE_EMAIL_2` and `DEYE_PASSWORD_2` are required, `INVERTER_NAME_2` is recommended. `DEYE_APP_ID_2`, `DEYE_APP_SECRET_2`, `DEYE_BASE_URL_2` and `INVERTER_CHAT_IDS_2` default to the first inverter's values. `DEYE_DEVICE_SN_2` is needed only when that account has several inverters.
 5. Within a couple of minutes each listed chat receives the current grid state. If not, send `/inverter`: it shows the reason. `/admin/status` also reports it.
 
