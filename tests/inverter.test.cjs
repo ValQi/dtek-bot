@@ -16,6 +16,21 @@ test('grid changes are announced once, with boiler advice, and failed deliveries
  assert.match(sent[2].text,/нет сети/);assert.match(sent[2].text,/Выключите бойлеры/);assert.match(sent[2].text,/Батарея: 87%/);assert.match(sent[2].text,/2,1 кВт/);
  await step(T+135*MIN,true);assert.equal(sent.length,6);assert.match(sent[4].text,/примерно 2 ч 10 мин/);
 });
+test('battery levels are announced once per outage and only without grid',async()=>{
+ const state=inverter.fresh(),sent=[],only={...env,INVERTER_CHAT_IDS:'10'};let down=false,at=T;
+ const step=async(soc,grid=false)=>{at+=5*MIN;inverter.apply(state,{reading:inverter.parse(device(at,grid,{SOC:String(soc)}))},at);const n=sent.length;await inverter.notify(state,only,async t=>{if(down)throw Error('x');sent.push(t);});return sent.slice(n);};
+ await step(45,true);assert.equal((await step(35,true)).length,0,'no battery alerts while grid is on');
+ await step(80,true);let m=await step(80);assert.equal(m.length,1);assert.match(m[0],/нет сети/);
+ assert.equal((await step(51)).length,0);
+ m=await step(50);assert.equal(m.length,1);assert.match(m[0],/Батарея инвертора: 50%/);assert.match(m[0],/Без сети примерно 10 мин/);
+ assert.equal((await step(49)).length,0);assert.equal((await step(52)).length,0);assert.equal((await step(50)).length,0,'no repeats when charge wobbles');
+ down=true;await assert.rejects(step(39));down=false;assert.match((await step(39))[0],/39%/);
+ m=await step(19);assert.equal(m.length,1,'skipped levels give one message');assert.match(m[0],/19%/);assert.match(m[0],/Отключите всё лишнее/);
+ assert.match((await step(10))[0],/10%/);assert.equal((await step(5)).length,0);
+ assert.match((await step(6,true))[0],/есть сеть/);
+ m=await step(35);assert.equal(m.length,1);assert.match(m[0],/нет сети/);assert.equal((await step(34)).length,0,'level already shown in the outage message');
+ assert.match((await step(30))[0],/30%/);
+});
 test('stale, offline or failed data means unknown, never an outage',async()=>{
  const state=inverter.fresh(),sent=[],send=async t=>sent.push(t),only={...env,INVERTER_CHAT_IDS:'10'};
  inverter.apply(state,{error:'Deye Cloud не отвечает.'},T);await inverter.notify(state,only,send);assert.equal(sent.length,0);
@@ -81,5 +96,34 @@ test('worker: cron, private access, /inverter, /stop and restart',async()=>{
   await say('/stop',10);count=sent.length;grid=true;await tick();assert.equal(sent.length,count);
   await say('/inverter',10);grid=false;await tick();assert.match(sent.at(-1).text,/Выключите бойлеры/);
   assert.equal((await worker.fetch(new Request('https://example.com/inverter',{method:'POST',body:'{}'}),e)).status,404);
+ }finally{global.fetch=original;}
+});
+test('worker: second inverter has its own account, name, state and optional chats',async()=>{
+ const {default:worker,BotState}=await import('../worker/index.mjs');
+ const store=new Map(),sent=[],logins=[];let ready,time=T,grid={A:true,B:true},reject=false;
+ const ctx={storage:{get:async k=>structuredClone(store.get(k)),put:async(k,v)=>store.set(k,structuredClone(v)),delete:async k=>store.delete(k)},blockConcurrencyWhile:fn=>{ready=fn();}};
+ const e={...env,INVERTER_NAME:'Дом',DEYE_EMAIL_2:'b@example.com',DEYE_PASSWORD_2:'other',INVERTER_NAME_2:'Второй',INVERTER_CHAT_IDS:'10,20',INVERTER_CHAT_IDS_2:'10',BOT_USERNAME:'test_bot',TELEGRAM_BOT_TOKEN:'fake'};
+ const bot=new BotState(ctx,e);await ready;e.BOT={idFromName:()=>1,get:()=>bot};
+ const original=global.fetch;let offset=0,n=0;
+ global.fetch=async(url,o)=>{
+  const body=JSON.parse(o.body);
+  if(url.includes('deyecloud')){
+   if(url.includes('token')){logins.push(body.email);assert.match(url,/appId=app$/);return Response.json(reject&&body.email[0]==='b'?{success:false,msg:'bad'}:{success:true,accessToken:body.email[0]==='b'?'B':'A',expiresIn:5e6});}
+   const who=o.headers.Authorization.slice(7);
+   return Response.json(url.includes('listWithDevice')?{success:true,stationList:[{deviceListItems:[{deviceSn:'SN'+who}]}]}:{success:true,deviceDataList:[device(Date.now()+(offset+=1000),grid[who])]});
+  }
+  if(url.endsWith('/sendMessage'))sent.push(body);return Response.json({ok:true,result:{message_id:1}});
+ };
+ const tick=async()=>{time+=MIN;const jobs=[];await worker.scheduled({cron:'* * * * *',scheduledTime:time},e,{waitUntil:p=>jobs.push(p)});await Promise.allSettled(jobs);};
+ const say=(text,id)=>bot.fetch(new Request('https://internal/telegram',{method:'POST',body:JSON.stringify({update_id:++n,message:{chat:{id,type:'private'},from:{id},text}})}));
+ const take=()=>sent.splice(0).map(m=>m.chat_id+' '+m.text.split('\n').slice(0,2).join(' '));
+ try{
+  await tick();await tick();assert.deepEqual(logins.sort(),['a@example.com','b@example.com']);
+  assert.deepEqual(take().sort(),['10 📍 Второй 🟢 На инверторе есть сеть','10 📍 Дом 🟢 На инверторе есть сеть','20 📍 Дом 🟢 На инверторе есть сеть']);
+  grid.B=false;await tick();await tick();assert.deepEqual(take(),['10 📍 Второй 🔴 На инверторе нет сети']);
+  await say('/inverter',10);assert.equal(take().length,2);await say('/inverter',20);assert.deepEqual(take(),['20 📍 Дом 🟢 На инверторе есть сеть']);
+  await say('/stop',10);take();grid.A=false;grid.B=true;await tick();await tick();assert.deepEqual(take(),['20 📍 Дом 🔴 На инверторе нет сети']);
+  assert.equal(inverter.list({...env}).length,1);assert.equal(inverter.list({...env})[0].env.INVERTER_NAME,'');
+  assert.deepEqual(inverter.list({...env,DEYE_EMAIL_2:'x'}).map(i=>[i.key,i.env.INVERTER_NAME,inverter.configured(i.env)]),[['inverter','Инвертор 1',true],['inverter2','Инвертор 2',false]]);
  }finally{global.fetch=original;}
 });

@@ -3,12 +3,28 @@ const crypto=require('node:crypto');
 const DEFAULT_URL='https://eu1-developer.deyecloud.com/v1.0';
 const STALE_MS=15*60000;      // Инвертор обычно передаёт данные раз в 3–5 минут.
 const LOGIN_PAUSE_MS=15*60000; // Не повторять отклонённый вход каждую минуту, чтобы не заблокировать аккаунт.
+const BATTERY_LEVELS=[50,40,30,20,10]; // Пороги заряда для предупреждений, пока нет сети.
 const MIN_VOLTAGE=160,MIN_FREQUENCY=40;
 const sha256=s=>crypto.createHash('sha256').update(s,'utf8').digest('hex');
 const fail=(message,extra={})=>Object.assign(Error(message),{safe:true},extra);
 
 const configured=env=>!!(env.DEYE_APP_ID&&env.DEYE_APP_SECRET&&env.DEYE_EMAIL&&env.DEYE_PASSWORD);
 const chats=env=>String(env.INVERTER_CHAT_IDS||'').split(/[\s,]+/).filter(id=>/^-?\d+$/.test(id));
+// Инверторы: первый задаётся секретами без номера, следующие с суффиксом _2.._5.
+// Приложение Deye и список чатов по умолчанию общие, вход в аккаунт у каждого свой.
+function list(env){
+ const found=[{key:'inverter',number:1,env}];
+ for(let n=2;n<=5;n++){
+  const own=name=>env[name+'_'+n];
+  if(!own('DEYE_EMAIL')&&!own('DEYE_PASSWORD'))continue;
+  found.push({key:'inverter'+n,number:n,env:{
+   DEYE_APP_ID:own('DEYE_APP_ID')||env.DEYE_APP_ID,DEYE_APP_SECRET:own('DEYE_APP_SECRET')||env.DEYE_APP_SECRET,
+   DEYE_EMAIL:own('DEYE_EMAIL'),DEYE_PASSWORD:own('DEYE_PASSWORD'),DEYE_DEVICE_SN:own('DEYE_DEVICE_SN'),
+   DEYE_BASE_URL:own('DEYE_BASE_URL')||env.DEYE_BASE_URL,INVERTER_CHAT_IDS:own('INVERTER_CHAT_IDS')||env.INVERTER_CHAT_IDS,INVERTER_NAME:own('INVERTER_NAME')}});
+ }
+ return found.map(i=>({...i,env:{...i.env,INVERTER_NAME:i.env.INVERTER_NAME||(found.length>1?'Инвертор '+i.number:'')}}));
+}
+const title=env=>env.INVERTER_NAME?'📍 '+env.INVERTER_NAME+'\n':'';
 function baseUrl(env){
  const u=new URL(env.DEYE_BASE_URL||DEFAULT_URL);
  if(u.protocol!=='https:'||!u.hostname.endsWith('.deyecloud.com')||u.username||u.password||u.port)throw fail('Неверный DEYE_BASE_URL.');
@@ -69,7 +85,7 @@ function parse(device){
  return {time:t<1e12?t*1000:t,online:Number(device.deviceState)!==3,voltage,frequency,soc:number('SOC'),load:number('TotalConsumptionPower')??number('UPSLoadPower')};
 }
 
-const fresh=()=>({status:null,grid:null,since:null,phases:[],reading:null,error:null,sent:{},muted:{},session:{}});
+const fresh=()=>({status:null,grid:null,since:null,phases:[],reading:null,error:null,level:null,sent:{},levels:{},muted:{},session:{}});
 // Сеть есть, когда в норме частота и напряжение на каждой фазе, которая раньше была под напряжением.
 // Поэтому нули L2/L3 у однофазных моделей не мешают, а пропажа одной фазы у трёхфазных заметна.
 function hasGrid(state,r){
@@ -86,7 +102,11 @@ function apply(state,{reading,error},now=Date.now()){
   if(reading.online&&now-reading.time<=STALE_MS){
    const grid=hasGrid(state,reading);
    if(grid!==state.grid){state.previousSince=state.grid===null?null:state.since;state.grid=grid;state.since=reading.time;}
-   state.status=grid?'on':'off';return;
+   state.status=grid?'on':'off';
+   // Самый низкий порог, пройденный за это отключение. Небольшой рост заряда не повторяет предупреждение.
+   if(grid){state.level=null;state.levels={};}
+   else if(reading.soc!==null)state.level=BATTERY_LEVELS.filter(l=>reading.soc<=l||l===state.level).at(-1)??null;
+   return;
   }
  }
  // Без показаний ни разу — ещё не настроено, уведомлять не о чем.
@@ -113,23 +133,33 @@ function message(state,previous){
  if(state.status==='off')return link+'🔴 На инверторе нет сети\nРабота от батареи. Выключите бойлеры.\n'+details(r);
  return link+'🟢 На инверторе есть сеть\nБойлеры можно включать.\n'+(changed&&previous==='off'?'Сети не было примерно '+duration(state.since-state.previousSince)+'.\n':'')+details(r);
 }
+function batteryMessage(state){
+ const r=state.reading;
+ return (r.soc<=20?'🪫':'🔋')+' Батарея инвертора: '+Math.round(r.soc)+'%\nСети нет, работа от батареи.'+(r.soc<=20?' Отключите всё лишнее.':'')+'\n'+(r.load!==null?'Нагрузка: '+(r.load/1000).toFixed(1).replace('.',',')+' кВт\n':'')+'Без сети примерно '+duration(r.time-state.since)+'\nДанные инвертора: '+clock(r.time);
+}
 async function notify(state,env,send){
  if(!state.status)return;
  let failed=false;
  for(const id of chats(env)){
-  if(state.muted[id]||state.sent[id]===state.status)continue;
-  try{await send(message(state,state.sent[id]),id);state.sent[id]=state.status;}
+  if(state.muted[id])continue;
+  const low=state.status==='off'&&state.level!==null&&state.level<(state.levels[id]??Infinity);
+  if(state.sent[id]===state.status&&!low)continue;
+  try{
+   // В сообщении о пропаже сети заряд уже указан, отдельное предупреждение не нужно.
+   if(state.sent[id]!==state.status){await send(title(env)+message(state,state.sent[id]),id);state.sent[id]=state.status;}
+   else await send(title(env)+batteryMessage(state),id);
+   if(low)state.levels[id]=state.level;
+  }
   catch(e){if(e.blocked)state.muted[id]=true;else failed=true;}
  }
  if(failed)throw Error('Some inverter deliveries failed');
 }
-// Ответ на /inverter. Данные дома видят только чаты из INVERTER_CHAT_IDS.
+// Ответ на /inverter по одному инвертору. Данные дома видят только чаты из INVERTER_CHAT_IDS.
+const denied=id=>'У этого чата нет доступа к данным инвертора.\nID чата: '+id+'\nВладелец бота может добавить его в INVERTER_CHAT_IDS.';
 async function command(state,env,send,id){
- if(!chats(env).includes(id)){await send('У этого чата нет доступа к данным инвертора.\nID чата: '+id+'\nВладелец бота может добавить его в INVERTER_CHAT_IDS.',id);return false;}
  delete state.muted[id];
- if(!configured(env))await send('Инвертор ещё не подключён: в Cloudflare не заданы доступы Deye Cloud.',id);
- else if(!state.status)await send('Данных от инвертора пока нет.'+(state.error?'\n'+state.error:' Проверка идёт раз в минуту, повторите чуть позже.'),id);
- else{await send(message(state)+(state.error?'\nПоследняя проверка: '+state.error:'')+'\nУведомления включены, отключить: /stop',id);state.sent[id]=state.status;}
- return true;
+ if(!configured(env))await send(title(env)+'Инвертор ещё не подключён: в Cloudflare не заданы доступы Deye Cloud.',id);
+ else if(!state.status)await send(title(env)+'Данных от инвертора пока нет.'+(state.error?'\n'+state.error:' Проверка идёт каждые несколько минут, повторите чуть позже.'),id);
+ else{await send(title(env)+message(state)+(state.error?'\nПоследняя проверка: '+state.error:'')+'\nУведомления включены, отключить: /stop',id);state.sent[id]=state.status;if(state.status==='off'&&state.level!==null)state.levels[id]=state.level;}
 }
-module.exports={configured,chats,poll,parse,fresh,apply,message,notify,command};
+module.exports={list,denied,configured,chats,poll,parse,fresh,apply,message,notify,command};
