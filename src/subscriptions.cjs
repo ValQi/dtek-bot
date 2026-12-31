@@ -29,6 +29,7 @@ class Subscriptions{
  }
  request(id){const s=this.state.subscribers[id];s.pending={since:Date.now(),ids:[...this.selected(id)]};this.requestRefresh();this.save();}
  async callback(q){
+  if(String(q.data||'').startsWith('inv:')&&this.ui.inverterChoice){await this.ui.inverterChoice(q);return;}
   const id=String(q.message?.chat?.id),menu=this.state.menus[id];
   const [prefix,nonce,action]=String(q.data||'').split(':');
   if(prefix!=='addr'||!menu||menu.nonce!==nonce||menu.messageId!==q.message?.message_id){await this.ui.answer(q.id,'Меню устарело. Откройте /addresses заново.');return;}
@@ -64,6 +65,7 @@ class Subscriptions{
       delete this.state.subscribers[id];delete this.state.menus[id];this.save();await this.ui.stopInverter?.(id);
       await this.send('Уведомления отключены. /start'+(group?'@'+this.botUsername:'')+' — выбрать адреса заново.',id);
      }else if(command==='/inverter'&&this.ui.inverter)await this.ui.inverter(id);
+     else if(command==='/inverters'&&this.ui.inverterMenu)await this.ui.inverterMenu(id,m.from?.id??m.chat.id);
      else if(command==='/status'){
       if(!this.selected(id).length)await this.showMenu(id,m.from?.id??m.chat.id,group);
       else{await this.send(this.snapshot(this.selected(id)),id);this.request(id);await this.send('Это последние полученные данные. Сейчас проверяю ДТЭК заново; свежие результаты придут отдельно.',id);}
